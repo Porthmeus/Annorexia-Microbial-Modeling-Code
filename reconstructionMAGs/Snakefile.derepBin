@@ -1,0 +1,16 @@
+# Before excecute this command, we moved all bins derived from prior step, and store in the same directory.
+# Then we did bin dereplication.
+
+rule drep:
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=500000,
+    time="48:00:00"
+  shell:
+    """
+    mkdir -p derep_bin_70_15
+    dRep dereplicate derep_bin_70_15 -g ./*.fa -p {threads} -comp 70 -con 15
+    """

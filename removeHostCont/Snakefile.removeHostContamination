@@ -1,0 +1,60 @@
+SAMPLES=glob_wildcards("./rawData/{sample}_R1_kneaddata_paired_1.fastq").sample
+  
+rule all:
+  input:
+    expand("./rawData/{sample}_R1_kneaddata_paired_sorted_1.fastq.gz", sample=SAMPLES),
+    expand("./rawData/{sample}_R1_kneaddata_paired_sorted_2.fastq.gz", sample=SAMPLES),
+    expand("./unmappedRead/{sample}_R1_kneaddata_paired_unmapped_1.fastq", sample=SAMPLES),
+    expand("./unmappedRead/{sample}_R1_kneaddata_paired_unmapped_2.fastq", sample=SAMPLES),
+    expand("./unmappedRead/stat/{sample}_R1_kneaddata_paired_stat.txt", sample=SAMPLES)
+
+# Sorting sequence
+rule sorting:
+  input:
+    r1="./rawData/{sample}_R1_kneaddata_paired_1.fastq",
+    r2="./rawData/{sample}_R1_kneaddata_paired_2.fastq"
+  output:
+    r1="./rawData/{sample}_R1_kneaddata_paired_sorted_1.fastq.gz",
+    r2="./rawData/{sample}_R1_kneaddata_paired_sorted_2.fastq.gz"
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=512000,
+    time="48:00:00"
+  shell:
+    """
+    seqkit sort -j 32 -n {input.r1} -o {output.r1}
+    seqkit sort -j 32 -n {input.r2} -o {output.r2}
+    """
+
+# Host contaminants removal
+# - Index host genome, assuming host genome is dowloaded and stored in ./host_genome directory.
+# - Aligning the reads to the indexed referrence genome. Keep only part that is not aligned to the referrence.  
+
+rule removehost:
+  input:
+    r1="./rawData/{sample}_R1_kneaddata_paired_sorted_1.fastq.gz",
+    r2="./rawData/{sample}_R1_kneaddata_paired_sorted_2.fastq.gz"
+  output:
+    r1="./unmappedRead/{sample}_R1_kneaddata_paired_unmapped_1.fastq",
+    r2="./unmappedRead/{sample}_R1_kneaddata_paired_unmapped_2.fastq",
+    stat="./unmappedRead/stat/{sample}_R1_kneaddata_paired_stat.txt"
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=512000,
+    time="48:00:00"
+  shell:
+    """
+    # create directory storing the unmapped reads after alignment
+    # aligning the reads the reference genome, keep only unmapped reads
+    # percent mapping is stored in stat file
+
+    mkdir -p unmappedRead/stat
+    bbmap.sh in1={input.r1} in2={input.r2} outu1={output.r1} outu2={output.r2} statsfile={output.stat} threads={threads} fast
+    """
+

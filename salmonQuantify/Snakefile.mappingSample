@@ -1,0 +1,25 @@
+# Define all sample ID for Snakemake pipeline into variable SAMPLES
+SAMPLES=glob_wildcards("/work_beegfs/sukem156/metagenome/anorexia/unmappedRead/{sample}_kneaddata_paired_unmapped_1.fastq").sample
+
+rule all:
+  input:  
+    expand("eachSample/{sample}", sample=SAMPLES)
+
+rule salmonQuantSample:
+  input:
+    genome="/work_beegfs/sukem156/metagenome/anorexia/salmonQuant/selected_genome_index",
+    r1="/work_beegfs/sukem156/metagenome/anorexia/unmappedRead/{sample}_kneaddata_paired_unmapped_1.fastq",
+    r2="/work_beegfs/sukem156/metagenome/anorexia/unmappedRead/{sample}_kneaddata_paired_unmapped_2.fastq"
+  output:
+    directory("eachSample/{sample}")
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=204800,
+    time="48:00:00"
+  shell:
+    """
+    salmon quant -i {input.genome} -l A -1 {input.r1} -2 {input.r2} --validateMapping -o {output} -p {threads} --meta
+    """

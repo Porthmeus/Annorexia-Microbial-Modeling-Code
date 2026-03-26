@@ -1,0 +1,375 @@
+---
+title: Explore annorexia project
+author: Jan Taubenheim
+date: "`r Sys.Date()`"
+output: 
+        html_document:
+                toc: true
+                theme: united
+---
+
+
+```{r knitrSetup}
+knitr::opts_chunk$set(warning=FALSE, message=FALSE, fig.width = 10, fig.height=5)
+#knitr::read_chunk("path/to/chunks")
+```
+
+
+
+```{r librariesAndVariables}
+
+# libraries
+require(data.table)
+require(ggplot2)
+require(lme4)
+require(lmerTest)
+require(cowplot)
+require(emmeans)
+require(car)
+
+# variables
+rsrc.dir <- file.path("..","resources")
+res.dir <- file.path("..","results")
+
+# functions
+createPCALabel <- function(explained.var, x = 1, decimals = 2){
+    paste0("PC",x, " (", round(explained.var[x]*100, decimals), "%)")
+}
+
+```
+
+```{r loadData}
+
+# read the data
+fluxData <- fread(file.path(res.dir, "fluxDataSum_01cutoff.csv.gz"))
+meta <- fread(file.path(res.dir, "rosetta_stone_w_clinical.csv"))
+
+```
+
+# General overview of flux distribution (PCA)
+
+## Patient vs. healthy controls
+
+```{r PCA_PvsHC}
+
+# create a simple pca
+mat <- dcast(data = fluxData, sample~rxn.clean, value.var = "flux")#, fun.aggregate = sum)
+pca <- prcomp(mat[,-1])
+pca.x <- data.table(pca[["x"]])
+pca.x[,sample := mat[[1]]]
+pca.x <- merge(pca.x, meta,by.x = "sample", by.y= "external_name")
+pca.stdev <- pca[["sdev"]]^2/sum(pca[["sdev"]]^2)
+
+ggplot(pca.x[,], aes(x= PC1,y=PC2))+
+    geom_point(aes(color = group))+ labs(title = "All reactions", x = createPCALabel(pca.stdev, 1), y = createPCALabel(pca.stdev, 2))+
+    theme_bw()
+
+mat <- dcast(data = fluxData[grep("^EX_",rxn.clean),], sample~rxn.clean, value.var = "flux")
+pca <- prcomp(mat[,-1])
+pca.x <- data.table(pca[["x"]])
+pca.x[,sample := mat[[1]]]
+pca.x <- merge(pca.x, meta,by.x = "sample", by.y= "external_name")
+pca.stdev <- pca[["sdev"]]^2/sum(pca[["sdev"]]^2)
+
+
+ggplot(pca.x[,], aes(x= PC1,y=PC2))+
+    geom_point(aes(color = group))+
+    labs(title = "Exchange reactions",
+         x = createPCALabel(pca.stdev, 1),
+         y = createPCALabel(pca.stdev, 2))+
+    theme_bw()
+
+```
+
+The PCAs look very consistent between patients and controls, regardless if we look at the flux distribution of all reactions across the microbiome or if just looking and metabolite fluxes which are taken up/being produced of the reactions. Notably, the blank samples show a similar pattern. This is somewhat weird, as we would have expected that these are outliers, though we do not exactly understand what "blank" means in this context.
+
+## PCA time and relapse
+
+```{r PCA_timeRelapse}
+
+fluxData <- merge(fluxData, meta, by.x = "sample", by.y = "external_name")
+# create a simple pca
+mat <- dcast(data = fluxData[T8_status!="",], sample~rxn.clean, value.var = "flux")
+pca <- prcomp(mat[,-1])
+pca.x <- data.table(pca[["x"]])
+pca.x[,sample := mat[[1]]]
+pca.x <- merge(pca.x, meta,by.x = "sample", by.y= "external_name")
+pca.stdev <- pca[["sdev"]]^2/sum(pca[["sdev"]]^2)
+
+ggplot(pca.x[,], aes(x= PC1,y=PC2))+
+    geom_point(aes(shape = time, color = T8_status))+
+    labs(title = "All reactions",
+         x = createPCALabel(pca.stdev, 1),
+         y = createPCALabel(pca.stdev, 2))+
+    theme_bw()
+
+mat <- dcast(data = fluxData[grepl("^EX_",rxn.clean) & T8_status != "",], sample~rxn.clean, value.var = "flux")
+pca <- prcomp(mat[,-1])
+pca.x <- data.table(pca[["x"]])
+pca.x[,sample := mat[[1]]]
+pca.x <- merge(pca.x, meta,by.x = "sample", by.y= "external_name")
+pca.stdev <- pca[["sdev"]]^2/sum(pca[["sdev"]]^2)
+
+
+ggplot(pca.x[,], aes(x= PC1,y=PC2))+
+    geom_point(aes(shape = time, color = T8_status))+
+    labs(title = "Exchange reactions",
+         x = createPCALabel(pca.stdev, 1),
+         y = createPCALabel(pca.stdev, 2))+
+    theme_bw()
+
+```
+
+When looking only at the patients, trying to identify patterns across relapse and/or time point during therapy there is nothing noticable here. Looks similar to the PCA comparing HC to P.
+
+## Statistical analysis of individual fluxes
+
+### Meta data adjustments
+I created a new column for timepoints by extracting the `T[0-9]` value from the sample name and converted it to integers - assuming equidistant differences between time points of all patients and controls (this might be incorrect though). Additionally, I used the information of the relapse/recovery at T8 of the patients and copied it to the other timepoints for the respective patient.
+
+### Hypothesis and results
+I have tested the following hypothesis:
+
+    1. There is no difference between HC and P in microbial reaction flux across all timepoints. (flux ~ group + (1|Patient))
+    2. There is no difference between HC and P in microbial reaction flux in one specific timepoint (HC1_vs_T0, HC1_vs_T7, HC2_vs_T8). (flux ~ group, stratified by time point)
+    3. There is no difference in reaction flux between relapse and recovered patients at time 0 (flux ~ T8_status, @tp == 0)
+
+``` {r StatsHostExchange}
+
+statFiles <- list.files(file.path(res.dir), pattern = "^Stats")
+marSigRxns <- c()
+sigRxns <- c()
+sigStats <- list()
+for(f in statFiles){
+    statsHostExchange <- fread(file.path(res.dir, f))
+    sigRxns <- c(sigRxns, nrow(statsHostExchange[p.adj < 0.05]))
+    marSigRxns <- c(marSigRxns, nrow(statsHostExchange[`Pr(>|t|)` < 0.05]))
+}
+statSum <- data.table(Stats = gsub("Stats\\.","",gsub(".csv.gz","", statFiles)),
+                      sig.rxns = sigRxns,
+                      uncorrected.sig.rxns = marSigRxns)
+#fwrite(statSum, file.path(res.dir, "SigReactions.csv"))
+
+DT::datatable(statSum)
+
+```
+The table above shows, that there is only little significant reactions in any of the tests done. I will summarize the ones significant in the following sections
+
+
+In general, there is little/no change in the metabolism of the microbiome in any of the conditions tested, hence I would argue that there is little evidence that the microbial metabolism plays a major role in annorexia patients. This 
+
+# Marginally signficant changes in metabolite production/consumption and crossfeeding
+```{r marginalMetabolites}
+
+rxnStatFiles <- list.files(file.path(res.dir), pattern = "^Stats[\\.|Inner]")
+mets <- fread("https://raw.githubusercontent.com/jotech/gapseq/refs/heads/master/dat/seed_metabolites_edited.tsv")
+sigStats <- list()
+for(f in rxnStatFiles){
+    statsHostExchange <- fread(file.path(res.dir, f))
+    statsHostExchange[,metID := gsub("EX_(cpd[0-9]*)_.*","\\1",rxn)]
+    statsHostExchange <- merge(statsHostExchange, mets[,.(id, name)], by.x = "metID", by.y = "id")
+    sigStats[[f]] <- statsHostExchange[`Pr(>|t|)` < 0.05,]
+}
+
+nameExchange <- c("StatsInnerExchange\\." = "Crossfeeding ",
+                  "Stats\\." = "Production/Consumption ",
+                  "HCvsP\\." = "P vs. HC",
+                  "TimeStratified\\." = " (time strat.)",
+                  "relapseTime0\\." = "relapse @ baseline",
+                  "\\.?csv.gz" = "")
+
+for(setname in names(sigStats)){
+    dataset <- sigStats[[setname]]
+    # sort dataset
+    od <- dataset[,.(x = mean(Estimate)), by = name][order(x),name]
+    dataset[,name := factor(name, levels = od)]
+    ttl <- setname
+    for(nn in names(nameExchange)){
+        ttl <- gsub(nn,nameExchange[[nn]], ttl)
+    }
+        print(ttl)
+    plt <- ggplot(dataset, aes(x = Estimate, y = name))+
+        geom_vline(xintercept = 0, linetype = 2, color = "red") +
+        geom_errorbar(aes(xmin = Estimate - `Std. Error`, xmax = Estimate + `Std. Error`)) +
+        geom_point(size = 3)+
+        theme_bw() +
+        labs(title = ttl, y = "Metabolite")
+    if("tp" %in% colnames(dataset)){
+        plt <- plt + facet_grid(~paste0("P vs. HC @ ", tp))
+    }
+    print(plt)
+}
+
+```
+
+# Growth rates and PTR
+
+## Community 
+We also tested whether growth rates change between conditions (same hypothesis apply as outlined above). First, I tested for changes of overall microbiome growth
+
+### Metabolic modeling prediction
+
+```{r activityCheck}
+
+fluxData <- fread(file.path(res.dir, "fluxDataRaw_01cutoff.csv.gz"))
+fluxData <- merge(fluxData, meta, by.x = "sample", by.y = "external_name")
+# lets see if there are general differences in the growth rates of community
+plt.dat <- fluxData[rxn == "EX_cpd11416_c0" & group != "blank",]
+
+# general difference between HC and P
+ggplot(plt.dat, aes(x = time, y = log10(flux)))+
+    geom_boxplot()+
+    labs(y="Estimated growth rate")+
+    theme_bw()
+mod <- lmer(data = plt.dat,
+    formula = "log10(flux) ~ time + (1|PatientID)")
+print(car::Anova(mod))
+DT::datatable(data.frame(emmeans(mod, list(pairwise ~ time), adjust = "tukey")[[2]]))
+
+```
+
+There is a difference of overall growth of the community, yet, this only between T7 and T8 as well as between HC2 and T7. So none of the comparisons which are relevant to our study. 
+
+```{r activtiyCheck2}
+
+# finally check if there is a difference over time in relapse vs. recovery
+plt.dat <- fluxData[rxn == "EX_cpd11416_c0" & T8_status != "" & tp == 0,]
+ggplot(plt.dat, aes(x = as.factor(tp), y = log10(flux)))+
+    geom_boxplot(aes(fill = T8_status))+
+    theme_bw() +
+    scale_fill_brewer(palette = "Dark2")+
+    labs(x= "Time point", y = "Estimated growth rate")
+print(wilcox.test(data = plt.dat, flux ~ T8_status))
+
+```
+
+So there is no difference in any of the tests. However, there is a trend that overall growth is declining over time in patients.
+
+### Peak to through prediction
+
+```{r PTRCommunityGrowth}
+
+ptr <- fread(file.path(rsrc.dir, "poom_log2ptr.csv"))
+ptr <- melt(ptr, id.var = "log2(PTR):genome_id/sample_id", value.name = "log2PTR",variable.name = "sample")
+meta[,file_base := gsub("_PlusPFP_bracken","",file_name)]
+ptr[,file_base := gsub("_R1_kneaddata_paired_unmapped_1","",sample)]
+ptr <- merge(ptr, meta, by = "file_base", all.x = TRUE)
+ptrMed <- ptr[,.(log2PTR_med = median(log2PTR, na.rm = TRUE)), by = "external_name"]
+ptrMed <- merge(ptrMed, meta, by = "external_name")
+
+plt.dat <- ptrMed[group != "blank",]
+# general difference between HC and P
+ggplot(plt.dat, aes(x = group, y = log2PTR_med))+
+    geom_boxplot()+
+    labs(y="Estimated growth rate")+
+    theme_bw()
+wilcox.test(data = plt.dat, log2PTR_med ~  group)
+
+# test for individual strata
+mods <- list()
+for(t in unique(c(plt.dat[,tp2],plt.dat[,tp3]))){
+    if(t != ""){
+        mod <- lm(data = plt.dat[tp2 == t | tp3 == t,],
+            formula = "log2PTR_med ~ group")
+        mods[[as.character(t)]] <- mod
+    }
+}
+
+stats <- data.table(do.call(rbind, lapply(mods, function(x) coef(summary(x)))), keep.rownames = TRUE)[rn == "groupP",]
+stats <- cbind(group = names(mods), stats)
+stats[,p.adj := p.adjust(`Pr(>|t|)`, method = "BH")]
+DT::datatable(stats)
+
+ggplot(plt.dat, aes(x = time, y = log2PTR_med))+
+    geom_boxplot()+
+    theme_bw()+
+    labs(y = "Estimated growth rate")
+
+# finally check if there is a difference at time 0 in relapse vs. recovery
+plt.dat <- ptrMed[T8_status != "" & tp == 0,]
+ggplot(plt.dat, aes(x = as.factor(tp), y = log2PTR_med))+
+    geom_boxplot(aes(fill = T8_status))+
+    theme_bw() +
+    scale_fill_brewer(palette = "Dark2")+
+    labs(x= "Time point", y = "Estimated growth rate")
+print(wilcox.test(data = plt.dat, log2PTR_med ~ T8_status))
+
+```
+
+Basically we obtain the same results in PTR calculation, except for time point T8 and HC2. Here, we see a decrease of bacterial growth in participants, yet this seems to something related to sampling?
+
+## Individual growth
+
+I finally tested the same for individual microbes, yielding few, but some results.
+
+### Metabolic modeling individual growth
+
+As shown above, there is only one significant difference in modelled bacterial growth if we stratify by time points. Lets look at that.
+
+```{r indGrowthMM}
+
+bin2tax <- fread(file.path(rsrc.dir, "224072025_matched_MAGstoTaxonID.csv"))
+bin2tax2 <- fread(file.path(rsrc.dir, "21012026_bin_annotation_table_Kraken&GTDKtk.csv"))
+# TimeStratified
+stats <- fread(file.path(res.dir, "StatsFluxGrowth.HCvsP.TimeStratified.csv.gz"))
+stats <- stats[p.adj <0.05,]
+stats <- merge(stats, bin2tax2, by.x = "rxn", by.y = "bin", all.x = TRUE)
+stats[is.na(species), species := rxn]
+
+ggplot(stats, aes(x = Estimate, y = species))+
+    geom_vline(xintercept = 0, linetype = 2, color = "red") +
+    geom_errorbar(aes(xmin = Estimate - `Std. Error`, xmax = Estimate + `Std. Error`)) +
+    geom_point(size = 3)+
+    theme_bw()+
+    facet_grid(~paste0("P vs. HC @ ", tp))
+
+## Relapse:Time
+#stats <- fread(file.path(res.dir, "StatsFluxGrowth.relapseTime0.csv.gz"))
+#stats <- stats[p.adj <0.05]
+#stats <- merge(stats, bin2tax, by.x = "bin", by.y = "bin_name", all.x = TRUE)
+#stats[is.na(Species), Species := gsub("^(metaspades)_24.*(bin\\.[0-9]*)", "\\1_\\2", bin)]
+#
+#ggplot(stats, aes(x = Estimate, y = Species))+
+#    geom_vline(xintercept = 0, linetype = 2, color = "red") +
+#    geom_errorbar(aes(xmin = Estimate - `Std. Error`, xmax = Estimate + `Std. Error`)) +
+#    geom_point(size = 3)+
+#    theme_bw()+
+#    ggtitle("Relapse vs. recovery over time")
+
+
+```
+
+So there is 1 MAGs which show differential growth comparing HC1 vs. T7, however there is no taxonomic association till now.
+
+### Peak to trough individual growth
+
+```{r indGrowthPTR}
+
+stats <- fread(file.path(res.dir, "StatsPTR.HCvsP.TimeStratified.csv.gz"))
+stats <- stats[p.adj <0.05]
+stats <- merge(stats, bin2tax2, by.x = "rxn", by.y = "bin", all.x = TRUE)
+stats[is.na(species), species := gsub("^(metaspades)_24.*(bin\\.[0-9]*)", "\\1_\\2", rxn)]
+
+ggplot(stats, aes(x = Estimate, y = species))+
+    geom_vline(xintercept = 0, linetype = 2, color = "red") +
+    geom_errorbar(aes(xmin = Estimate - `Std. Error`, xmax = Estimate + `Std. Error`)) +
+    geom_point(size = 3)+
+    theme_bw()+
+    facet_grid(~paste0("P vs. HC @ ", tp))
+
+stats <- fread(file.path(res.dir, "StatsPTR.relapseTime0.csv.gz"))
+stats <- stats[p.adj <0.05]
+stats <- merge(stats, bin2tax2, by.x = "bin", by.y = "bin", all.x = TRUE)
+stats[is.na(species), species := gsub("^(metaspades)_24.*(bin\\.[0-9]*)", "\\1_\\2", bin)]
+
+ggplot(stats, aes(x = Estimate, y = species))+
+    geom_vline(xintercept = 0, linetype = 2, color = "red") +
+    geom_errorbar(aes(xmin = Estimate - `Std. Error`, xmax = Estimate + `Std. Error`)) +
+    geom_point(size = 3)+
+    theme_bw()+
+    ggtitle("Relapse vs. recovery @T0")
+
+```
+
+Here are some more bacteria which show significant association with either HC1 vs. T7 and HC2 vs. T8.
+

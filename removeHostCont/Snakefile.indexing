@@ -1,0 +1,14 @@
+rule indexing:
+  input:
+    genome="./human_genome/GCF_000001405.40_GRCh38.p14_genomic.fasta"
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=512000,
+    time="48:00:00"
+  shell:
+    """
+    bbmap.sh ref={input.genome}
+    """

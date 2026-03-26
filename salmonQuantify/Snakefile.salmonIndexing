@@ -1,0 +1,21 @@
+# Since we want to quatify taxa for metabolic model simulation.
+# We mapped reads back to the MAGs, being as reference genomes here.
+
+# In this script, we indexed the MAGs for later mapping step. 
+# For convenience, we renamed contigs in each MAG uniquely  and then concatenate into a single file (using another script, changeContigName.sh).
+# The concatinated file was named selected_concat_genome.fa.
+
+rule salmonIndex:
+  input:
+    genome="./derepBin/derep_bin_70_15_changeContigName/selected_concat_genome.fa",
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=504800,
+    time="48:00:00"
+  shell:
+    """
+    salmon index -t {input.genome} -i selected_genome_index -p {threads}
+    """

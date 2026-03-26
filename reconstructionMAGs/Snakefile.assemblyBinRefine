@@ -1,0 +1,147 @@
+# Define all sample ID for Snakemake pipeline into variable SAMPLES
+SAMPLES=glob_wildcards("./unmappedRead/{sample}_kneaddata_paired_unmapped_1.fastq").sample
+
+rule all:
+  input:
+    # Contig assembly
+    expand("./assembliedRead/megahit/{sample}/final_assembly.fasta", sample=SAMPLES),
+    expand("./assembliedRead/metaspades/{sample}/final_assembly.fasta", sample=SAMPLES),
+    # Contig binning
+    expand("./binningContig/megahit/{sample}/concoct_bins", sample=SAMPLES),
+    expand("./binningContig/megahit/{sample}/metabat2_bins", sample=SAMPLES),
+    expand("./binningContig/megahit/{sample}/maxbin2_bins", sample=SAMPLES),
+    expand("./binningContig/metaspades/{sample}/concoct_bins", sample=SAMPLES),
+    expand("./binningContig/metaspades/{sample}/metabat2_bins", sample=SAMPLES),
+    expand("./binningContig/metaspades/{sample}/maxbin2_bins", sample=SAMPLES),
+    # Bin refirement
+    expand("./binRefine/megahit/{sample}", sample=SAMPLES),
+    expand("./binRefine/metaspades/{sample}", sample=SAMPLES)
+
+# Contig assembly by individual sample
+# - assembly with Megahit
+# - assembly with MetaSpades
+
+rule assemblyMH:
+  input:
+    r1="./unmappedRead/{sample}_kneaddata_paired_unmapped_1.fastq",
+    r2="./unmappedRead/{sample}_kneaddata_paired_unmapped_2.fastq"
+  output:
+    "./assembliedRead/megahit/{sample}/final_assembly.fasta",
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=204800,
+    time="48:00:00"
+  shell:
+    """
+    mkdir -p assembliedRead/megahit/{wildcards.sample}
+    metawrap assembly --megahit -m 200 -t {threads} -1 {input.r1} -2 {input.r2} -o assembliedRead/megahit/{wildcards.sample}
+    """
+
+rule assemblyMS:
+  input:
+    r1="./unmappedRead/{sample}_kneaddata_paired_unmapped_1.fastq",
+    r2="./unmappedRead/{sample}_kneaddata_paired_unmapped_2.fastq"
+  output:
+    "./assembliedRead/metaspades/{sample}/final_assembly.fasta",
+  threads: 32
+  resources:
+    partition="base",
+    qos="long",
+    nodes=1,
+    mem_mb=504800,
+    time="03-00:00:00"
+  shell:
+    """
+    mkdir -p assembliedRead/metaspades/{wildcards.sample}
+    metawrap assembly --metaspades -m 500 -t {threads} -1 {input.r1} -2 {input.r2} -o assembliedRead/metaspades/{wildcards.sample}
+    """
+
+rule binningMH:
+  input:
+    mg="./assembliedRead/megahit/{sample}/final_assembly.fasta",
+    r1="./unmappedRead/{sample}_kneaddata_paired_unmapped_1.fastq",
+    r2="./unmappedRead/{sample}_kneaddata_paired_unmapped_2.fastq"
+  output:
+    directory("./binningContig/megahit/{sample}/concoct_bins"),
+    directory("./binningContig/megahit/{sample}/metabat2_bins"),
+    directory("./binningContig/megahit/{sample}/maxbin2_bins")
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=500000,
+    time="48:00:00"
+  shell:
+    """
+    ulimit -n 2000
+    mkdir -p binningContig/megahit/{wildcards.sample}
+    metawrap binning -o binningContig/megahit/{wildcards.sample} -a {input.mg} -m 500G -t {threads} --metabat2 --maxbin2 --concoct {input.r1} {input.r2}
+    """
+  
+rule binningMS:
+  input:
+    mg="./assembliedRead/metaspades/{sample}/final_assembly.fasta",
+    r1="./unmappedRead/{sample}_kneaddata_paired_unmapped_1.fastq",
+    r2="./unmappedRead/{sample}_kneaddata_paired_unmapped_2.fastq"
+  output:
+    directory("./binningContig/metaspades/{sample}/concoct_bins"),
+    directory("./binningContig/metaspades/{sample}/metabat2_bins"),
+    directory("./binningContig/metaspades/{sample}/maxbin2_bins")
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=500000,
+    time="48:00:00"
+  shell:
+    """
+    ulimit -n 2000
+    mkdir -p binningContig/metaspades/{wildcards.sample}
+    metawrap binning -o binningContig/metaspades/{wildcards.sample} -a {input.mg} -m 500G -t {threads} --metabat2 --maxbin2 --concoct {input.r1} {input.r2}
+    """
+
+rule binRefineMH:
+  input:
+    cc="./binningContig/megahit/{sample}/concoct_bins",
+    mb="./binningContig/megahit/{sample}/metabat2_bins",
+    mx="./binningContig/megahit/{sample}/maxbin2_bins"
+  output:
+    directory("./binRefine/megahit/{sample}")
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=500000,
+    time="12:00:00"
+  shell:
+    """
+    mkdir -p binRefine/megahit/{wildcards.sample}
+    metawrap bin_refinement -t {threads} -m 500 -o {output} -A {input.cc} -B {input.mb} -C {input.mx} -c 60 -x 40
+    """
+
+rule binRefineMS:
+  input:
+    cc="./binningContig/metaspades/{sample}/concoct_bins",
+    mb="./binningContig/metaspades/{sample}/metabat2_bins",
+    mx="./binningContig/metaspades/{sample}/maxbin2_bins"
+  output:
+    directory("./binRefine/metaspades/{sample}")
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=500000,
+    time="12:00:00"
+  shell:
+    """
+    mkdir -p binRefine/metaspades/{wildcards.sample}
+    metawrap bin_refinement -t {threads} -m 500 -o {output} -A {input.cc} -B {input.mb} -C {input.mx} -c 60 -x 40
+    """
+

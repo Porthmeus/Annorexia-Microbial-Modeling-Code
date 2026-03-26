@@ -1,0 +1,28 @@
+# Define all  sample ID for Snakemake pipeline into variable SAMPLES
+SAMPLES=glob_wildcards("./derepBin/derep_bin_70_15_changeContigName/genome/{sample}.fa").sample
+
+rule all:
+  input:
+    expand("./kraken2/classified_{sample}.fasta", sample=SAMPLES),
+    expand("./kraken2/unclassified_{sample}.fasta", sample=SAMPLES),
+    expand("./kraken2/report_{sample}.txt", sample=SAMPLES)
+
+# Here, we used MAGs with renamed contigs.
+rule classify_kraken2:
+  input:
+    bin = "./derepBin/derep_bin_70_15_changeContigName/genome/{sample}.fa"
+  output:
+    class_fa = "./kraken2/classified_{sample}.fasta",
+    unclass_fa = "./kraken2/unclassified_{sample}.fasta",
+    report = "./kraken2/report_{sample}.txt"
+  threads: 32
+  resources:
+    partition="base",
+    qos="normal",
+    nodes=1,
+    mem_mb=200000,
+    time="06:00:00"
+  shell:
+    """
+    kraken2 classify --db ./kraken2_DB --threads 8 {input.bin} --unclassified-out {output.unclass_fa} --classified-out {output.class_fa} --report {output.report}
+    """

@@ -1,0 +1,1 @@
+This repository holds the analysis scripts used to create and analyse the constrained based metabolic modeling of microbiomes from annorexia patients. The corresponding input data and intermediate files can be found on [here](https://doi.org/10.5281/zenodo.19236028).
